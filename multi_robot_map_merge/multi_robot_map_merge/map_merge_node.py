@@ -84,6 +84,7 @@ class MapMergeNode(Node):
 
         # Create TF2 buffer and listener
         # Robot map frame과 world frame 사이의 TF를 조회하기 위해 사용한다.
+        self._tf_cache = {}
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(
             self.tf_buffer,
@@ -251,6 +252,9 @@ class MapMergeNode(Node):
     # 현재 TF transform을 조회한다.
     # =====================================================
     def get_robot_world_transform(self, robot_name):
+        # world -> robot/map 은 static TF: 한 번 얻으면 캐시 재사용
+        if robot_name in self._tf_cache:
+            return self._tf_cache[robot_name]
         try:
 
             transform = self.tf_buffer.lookup_transform(
@@ -259,6 +263,15 @@ class MapMergeNode(Node):
                 rclpy.time.Time()
             )
 
+            self._tf_cache[robot_name] = transform
+            if len(self._tf_cache) == 3 and self.tf_listener is not None:
+                # 3대 모두 얻었으면 /tf 구독 해제 (CPU 절약)
+                try:
+                    self.tf_listener.unregister()
+                    self.get_logger().info('static TF cached, TF listener unregistered')
+                except Exception as e:
+                    self.get_logger().warn(f'TF unregister failed: {e}')
+                self.tf_listener = None
             return transform
 
         except Exception as e:
@@ -537,109 +550,130 @@ class MapMergeNode(Node):
             origin_x = map_info['origin_x']
             origin_y = map_info['origin_y']
 
-            # ---------------------------------------------
-            # Visit every cell in local map
+            # =================================================
+            # Vectorized map merge
             #
-            # Local OccupancyGrid의 모든 cell을 순회한다.
-            # ---------------------------------------------
-            for y in range(height):
+            # Python cell-by-cell loop 대신 NumPy를 사용하여
+            # local map 전체 cell을 한 번에 처리한다.
+            # =================================================
 
-                for x in range(width):
+            # =================================================
+            # Vectorized map merge
+            # Only process known cells.
+            # =================================================
 
-                    # Get the occupancy value of the current cell.
-                    # 현재 cell의 occupancy value를 가져온다.
-                    new_value = map_array[y, x]
+            # Ignore unknown cells before coordinate calculation.
+            known_mask = (map_array != -1)
 
-                    # Convert cell index to local map coordinates.
-                    # Cell index를 local map coordinate(m)로 변환한다.
-                    local_x = origin_x + x * resolution
-                    local_y = origin_y + y * resolution
+            y_indices, x_indices = np.nonzero(known_mask)
 
-                    # Apply the map rotation.
-                    # Local map의 rotation을 적용한다.
-                    rotated_x = (
-                        local_x * math.cos(yaw)
-                        - local_y * math.sin(yaw)
-                    )
+            # Occupancy values of known cells only.
+            valid_values = map_array[
+                y_indices,
+                x_indices
+            ]
 
-                    rotated_y = (
-                        local_x * math.sin(yaw)
-                        + local_y * math.cos(yaw)
-                    )
+            # Convert cell indices to local map coordinates.
+            local_x = origin_x + x_indices * resolution
+            local_y = origin_y + y_indices * resolution
 
-                    # Translate the rotated point into world coordinates.
-                    # Rotation된 local coordinate를 world coordinate로 변환한다.
-                    world_x = world_origin_x + rotated_x
-                    world_y = world_origin_y + rotated_y
-                    
-                    # ---------------------------------------------
-                    # Convert world coordinate
-                    # to merged map cell index
-                    #
-                    # World coordinate를 global merged map의
-                    # cell index로 변환한다.
-                    # ---------------------------------------------
-                    map_x = int(
-                        round(
-                            (world_x - global_min_x)
-                            / resolution
-                        )
-                    )
+            # Pre-compute trigonometric values.
+            cos_yaw = math.cos(yaw)
+            sin_yaw = math.sin(yaw)
 
-                    map_y = int(
-                        round(
-                            (world_y - global_min_y)
-                            / resolution
-                        )
-                    )
+            # Apply rotation.
+            rotated_x = (
+                local_x * cos_yaw
+                - local_y * sin_yaw
+            )
 
-                    # Ignore points outside the global map boundary.
-                    # Global map 범위를 벗어난 cell은 무시한다.
-                    if map_x < 0 or map_x >= global_width:
-                        continue
+            rotated_y = (
+                local_x * sin_yaw
+                + local_y * cos_yaw
+            )
 
-                    if map_y < 0 or map_y >= global_height:
-                        continue
+            # Translate into world coordinates.
+            world_x = world_origin_x + rotated_x
+            world_y = world_origin_y + rotated_y
 
-                    # Existing value inside merged map
-                    # 현재 global map cell에 저장되어 있는 값을 가져온다.
-                    old_value = merged_map[
-                        map_y,
-                        map_x
-                    ]
+            # Convert world coordinates into merged-map indices.
+            map_x = np.rint(
+                (world_x - global_min_x) / resolution
+            ).astype(np.int32)
 
-                    # -------------------------------------
-                    # Ignore Unknown cells
-                    #
-                    # Unknown(-1)은 기존의 known information을
-                    # 덮어쓰지 않도록 무시한다.
-                    # -------------------------------------
-                    if new_value == -1:
-                        continue
+            map_y = np.rint(
+                (world_y - global_min_y) / resolution
+            ).astype(np.int32)
 
-                    # -------------------------------------
-                    # Preserve Occupied cells.
-                    #
-                    # 이미 Occupied(100)인 cell은
-                    # 다른 map의 값으로 덮어쓰지 않는다.
-                    # -------------------------------------
-                    if old_value == 100:
-                        continue
+            # -------------------------------------------------
+            # Valid global map cells
+            # -------------------------------------------------
 
-                    # -------------------------------------
-                    # Update merged map.
-                    #
-                    # Free(0) 또는 Occupied(100) 등의
-                    # 새로운 occupancy information을 반영한다.
-                    # -------------------------------------
-                    merged_map[
-                        map_y,
-                        map_x
-                    ] = new_value
+            valid_mask = (
+                (map_x >= 0)
+                & (map_x < global_width)
+                & (map_y >= 0)
+                & (map_y < global_height)
+            )
+
+            map_x = map_x[valid_mask]
+            map_y = map_y[valid_mask]
+            valid_values = valid_values[valid_mask]
+
+            # -------------------------------------------------
+            # Preserve Occupied cells
+            # -------------------------------------------------
+
+            old_values = merged_map[
+                map_y,
+                map_x
+            ]
+
+            occupied_mask = (old_values != 100)
+
+            map_x = map_x[occupied_mask]
+            map_y = map_y[occupied_mask]
+            valid_values = valid_values[occupied_mask]
+
+            # -------------------------------------------------
+            # Update merged map
+            # -------------------------------------------------
+
+            merged_map[
+                map_y,
+                map_x
+            ] = valid_values
+            
+
+            # -------------------------------------------------
+            # Preserve Occupied cells
+            # -------------------------------------------------
+
+            old_values = merged_map[
+                map_y,
+                map_x
+            ]
+
+            occupied_mask = (old_values != 100)
+
+            map_x = map_x[occupied_mask]
+            map_y = map_y[occupied_mask]
+            valid_values = valid_values[occupied_mask]
+
+            # -------------------------------------------------
+            # Update merged map
+            # -------------------------------------------------
+
+            merged_map[
+                map_y,
+                map_x
+            ] = valid_values
 
             self.get_logger().info(
                 "Merged Map Published"
             )
+
+
 
         # =================================================
         # Create the final OccupancyGrid message

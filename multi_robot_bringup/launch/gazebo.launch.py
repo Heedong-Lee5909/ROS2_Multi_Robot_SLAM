@@ -24,7 +24,7 @@ def static_tf_node(namespace, x, y):
         arguments=[
             # Set the position of the robot's map frame in the world frame.
             # world frame에서 robot map frame의 위치를 설정한다.
-            str(x), str(y), "0",
+            "0", "0", "0",  # Gazebo odom is world-aligned, so map == world
 
             # No rotation between world and map frames.
             # world와 map frame 사이에는 rotation을 적용하지 않는다.
@@ -139,7 +139,11 @@ def robot_state_publisher_node(namespace):
             # Prefix all TF frames with the robot namespace.
             # 모든 TF frame 앞에 robot namespace를 붙인다.
             "frame_prefix": f"{namespace}/"
-            }]
+            }],
+        # remappings=[
+        #     ("tf","tf"),
+        #     ("tf_static", "tf_static")
+        # ]
     )
 
 
@@ -209,11 +213,12 @@ def generate_launch_description():
 
     # Locate the TurtleBot3 House World file.
     # TurtleBot3 House World 파일의 경로를 가져온다.
-    world = os.path.join(
-            get_package_share_directory("turtlebot3_gazebo"),
-            "worlds",
-            "turtlebot3_house.world"
-        )
+    # world = os.path.join(
+    #     get_package_share_directory("multi_robot_bringup"),
+    #     "turtlebot3_house_test.world"
+    # )
+
+    world = "/opt/ros/humble/share/turtlebot3_gazebo/worlds/turtlebot3_house.world"
 
     actions = [
         # Declare the number of robots as a launch argument.

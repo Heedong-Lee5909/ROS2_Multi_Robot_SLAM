@@ -37,6 +37,30 @@ def slam_node(namespace):
                 # Specify the robot-specific SLAM map frame.
                 # 해당 robot의 SLAM map frame을 지정한다.
                 "map_frame": f"{namespace}/map",
+
+                                # Keep scans waiting for TF instead of dropping them (default 1).
+                # TF를 기다리는 scan을 버리지 않고 보관한다 (기본값 1).
+                "scan_queue_size": 10,
+
+                # Keep a longer TF history for delayed scans under high CPU load.
+                # CPU 부하로 늦게 처리되는 scan을 위해 TF 이력을 더 길게 보관한다.
+                "tf_buffer_duration": 60.0,
+
+                # Allow more time when looking up transforms.
+                # transform 조회 시 대기 시간을 늘린다.
+                "transform_timeout": 0.5,
+
+                # Match the actual TurtleBot3 LiDAR range to reduce computation.
+                # 실제 TurtleBot3 LiDAR 범위에 맞춰 계산량을 줄인다.
+                "max_laser_range": 3.5,
+
+                # Publish the map less often to reduce CPU load.
+                # map publish 주기를 늘려 CPU 부하를 줄인다.
+                "map_update_interval": 10.0,
+
+                # Publish map->odom less often; this loop runs on wall time, not sim time.
+                # map->odom 발행 주기를 늘린다. 이 루프는 sim time이 아니라 실제 시간 기준으로 돈다.
+                "transform_publish_period": 0.5,
             }
         ],
 

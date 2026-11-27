@@ -13,6 +13,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
         ('share/' + package_name + '/models', glob('models/*')),
+        ('share/' + package_name + '/param', glob('param/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -28,6 +29,7 @@ setup(
     entry_points={
         'console_scripts': [
             'robot_explore = multi_robot_bringup.robot_explore:main',
+            'frontier_detect = multi_robot_bringup.frontier_detect:main',
         ],
     },
 )
